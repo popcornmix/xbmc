@@ -42,6 +42,7 @@ namespace
 {
 
 constexpr const char* SETTING_VIDEOPLAYER_USEPRIMEDECODERFORHW{"videoplayer.useprimedecoderforhw"};
+constexpr const char* SETTING_VIDEOPLAYER_ALLOWHWDEINTERLACE{"videoplayer.primeallowhwdeinterlace"};
 
 const std::string DEINT_FILTER_HW{"deinterlace_v4l2m2m"};
 const std::string DEINT_FILTER_SW{"bwdif=1:-1:1"};
@@ -155,6 +156,15 @@ void CDVDVideoCodecDRMPRIME::Register()
   }
 
   setting->SetVisible(visible);
+
+  setting = settings->GetSetting(SETTING_VIDEOPLAYER_ALLOWHWDEINTERLACE);
+  if (!setting)
+  {
+    CLog::Log(LOGERROR, "Failed to load setting for: {}", SETTING_VIDEOPLAYER_ALLOWHWDEINTERLACE);
+    return;
+  }
+
+  setting->SetVisible(true);
 
   CDVDFactoryCodec::RegisterHWVideoCodec("drm_prime", CDVDVideoCodecDRMPRIME::Create);
 }
