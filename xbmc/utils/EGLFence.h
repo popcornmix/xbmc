@@ -35,7 +35,7 @@ public:
   void CreateKMSFence(int fd);
   bool CreateGPUFence();
   EGLint FlushFence();
-  void WaitSyncGPU();
+  void WaitSyncGPU(int fd);
   void WaitSyncCPU();
 #endif
 

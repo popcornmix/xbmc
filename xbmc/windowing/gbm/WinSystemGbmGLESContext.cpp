@@ -124,9 +124,6 @@ bool CWinSystemGbmGLESContext::SetFullScreen(bool fullScreen,
     CreateNewWindow("", fullScreen, res);
   }
 
-  CRenderSystemGLES::ResetRenderSystem(res.iWidth, res.iHeight);
-  CRenderSystemGLES::ClearBuffers(KODI::UTILS::COLOR::BLACK);
-
   if (!m_eglContext.TrySwapBuffers())
   {
     CEGLUtils::Log(LOGERROR, "eglSwapBuffers failed");
@@ -134,6 +131,7 @@ bool CWinSystemGbmGLESContext::SetFullScreen(bool fullScreen,
   }
 
   CWinSystemGbm::SetFullScreen(fullScreen, res, blankOtherDisplays);
+  CRenderSystemGLES::ResetRenderSystem(res.iWidth, res.iHeight);
 
   return true;
 }
@@ -149,17 +147,8 @@ void CWinSystemGbmGLESContext::PresentRender(bool rendered, bool videoLayer)
     bool async = !videoLayer && m_eglFence && !m_lowLatencyPresentation;
     if (rendered)
     {
-#if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
       if (async)
-      {
-        int fd = m_DRM->TakeOutFenceFd();
-        if (fd != -1)
-        {
-          m_eglFence->CreateKMSFence(fd);
-          m_eglFence->WaitSyncGPU();
-        }
-      }
-#endif
+        FencePreSwap();
 
       if (!m_eglContext.TrySwapBuffers())
       {
@@ -167,17 +156,8 @@ void CWinSystemGbmGLESContext::PresentRender(bool rendered, bool videoLayer)
         throw std::runtime_error("eglSwapBuffers failed");
       }
 
-#if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
       if (async)
-      {
-        if (m_eglFence->CreateGPUFence())
-          glFlush();
-        int fd = m_eglFence->FlushFence();
-        m_DRM->SetInFenceFd(fd);
-
-        m_eglFence->WaitSyncCPU();
-      }
-#endif
+        FencePostSwap();
     }
 
     CWinSystemGbm::FlipPage(rendered, videoLayer, async);
