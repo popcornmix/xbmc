@@ -14,6 +14,7 @@
 #include "cores/VideoPlayer/VideoRenderers/RenderFlags.h"
 #include "guilib/GUIComponent.h"
 #include "guilib/GUIWindowManager.h"
+#include "rendering/RenderSystemTypes.h"
 #include "resources/LocalizeStrings.h"
 #include "resources/ResourcesComponent.h"
 #include "settings/DisplaySettings.h"
@@ -344,7 +345,11 @@ void CBaseRenderer::ManageRenderArea()
       break;
   }
 
-  float contentRatio = GetAspectRatio();
+  // Only a cropped eye needs the per-eye aspect; a full frame keeps its own.
+  const bool eyeCropped =
+      (stereo_view == RenderStereoView::LEFT || stereo_view == RenderStereoView::RIGHT);
+
+  float contentRatio = eyeCropped ? GetPerEyeAspectRatio() : GetAspectRatio();
   const CRect renderWindow = ApplyContentGeometry(contentRatio);
 
   CalcNormalRenderRect(renderWindow.x1, renderWindow.y1, renderWindow.Width(),
@@ -357,6 +362,8 @@ void CBaseRenderer::ManageRenderArea()
 CRect CBaseRenderer::ApplyContentGeometry(float& contentRatio)
 {
   CRect renderWindow = m_viewRect;
+  // The resolved geometry carries the ratio declared for the packed frame
+  const float eyeScale = contentRatio / GetAspectRatio();
   RESOLUTION_INFO adjusted;
   const float pixelRatio =
       CServiceBroker::GetWinSystem()->GetGfxContext().GetResInfo(adjusted).fPixelRatio;
@@ -379,7 +386,7 @@ CRect CBaseRenderer::ApplyContentGeometry(float& contentRatio)
           KODI::VIDEO::GEOMETRY::CutToContent(effective, m_frameContentRect, m_sourceRect)};
 
       m_sourceRect = cut.source;
-      contentRatio = cut.aspect;
+      contentRatio = cut.aspect * eyeScale;
 
       // Masks belong to a stated screen. Without one, a mixed-ratio title fills the display.
       if (shapeStated && !m_frameContentRect.IsEmpty() && inputs.maskAspect > 0.0f)
@@ -404,7 +411,7 @@ CRect CBaseRenderer::ApplyContentGeometry(float& contentRatio)
           KODI::VIDEO::GEOMETRY::CutToContent(inputs.geometry, m_frameContentRect, m_sourceRect)};
       if (CanCropSource())
         source = cut.source;
-      pictureAspect = cut.aspect;
+      pictureAspect = cut.aspect * eyeScale;
     }
 
     const float limit = CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(
@@ -437,6 +444,23 @@ CRect CBaseRenderer::ApplyContentGeometry(float& contentRatio)
     renderWindow = KODI::VIDEO::GEOMETRY::FitAspect(inputs.maintainAspect, m_viewRect, pixelRatio);
 
   return renderWindow;
+}
+
+float CBaseRenderer::GetPerEyeAspectRatio() const
+{
+  const float ratio = GetAspectRatio();
+
+  // A half packing squeezes each eye into a normal-looking frame, so it stays inside
+  // the range a single frame can have and is left to the display mode's pixel ratio.
+  switch (CONF_FLAGS_STEREO_MODE_MASK(m_iFlags))
+  {
+    case CONF_FLAGS_STEREO_MODE_SBS:
+      return ratio > STEREO_FULL_SBS_MIN_ASPECT ? ratio * 0.5f : ratio;
+    case CONF_FLAGS_STEREO_MODE_TAB:
+      return ratio < STEREO_FULL_TAB_MAX_ASPECT ? ratio * 2.0f : ratio;
+    default:
+      return ratio;
+  }
 }
 
 EShaderFormat CBaseRenderer::GetShaderFormat()
