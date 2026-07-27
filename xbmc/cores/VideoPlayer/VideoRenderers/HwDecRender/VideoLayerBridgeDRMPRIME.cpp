@@ -45,6 +45,12 @@ void CVideoLayerBridgeDRMPRIME::Disable()
   // disable video plane
   m_DRM->AddProperty(plane, "FB_ID", 0);
   m_DRM->AddProperty(plane, "CRTC_ID", 0);
+
+  if (auto* plane2 = m_DRM->GetVideoPlane2())
+  {
+    m_DRM->AddProperty(plane2, "FB_ID", 0);
+    m_DRM->AddProperty(plane2, "CRTC_ID", 0);
+  }
 }
 
 void CVideoLayerBridgeDRMPRIME::Acquire(CVideoBufferDRMPRIME* buffer, uint32_t fbId)
@@ -200,37 +206,31 @@ void CVideoLayerBridgeDRMPRIME::Configure(CVideoBufferDRMPRIME* buffer)
 
 void CVideoLayerBridgeDRMPRIME::AddColorProperties(const VideoPicture& picture)
 {
-  auto plane = m_DRM->GetVideoPlane();
-  if (!plane)
-    return;
+  for (auto* plane : {m_DRM->GetVideoPlane(), m_DRM->GetVideoPlane2()})
+  {
+    if (!plane)
+      continue;
 
-  std::optional<uint64_t> colorEncoding =
-      plane->GetPropertyEnumValue("COLOR_ENCODING", GetColorEncoding(picture));
-  if (colorEncoding)
-    m_DRM->AddProperty(plane, "COLOR_ENCODING", colorEncoding.value());
+    std::optional<uint64_t> colorEncoding =
+        plane->GetPropertyEnumValue("COLOR_ENCODING", GetColorEncoding(picture));
+    if (colorEncoding)
+      m_DRM->AddProperty(plane, "COLOR_ENCODING", colorEncoding.value());
 
-  std::optional<uint64_t> colorRange =
-      plane->GetPropertyEnumValue("COLOR_RANGE", GetColorRange(picture));
-  if (colorRange)
-    m_DRM->AddProperty(plane, "COLOR_RANGE", colorRange.value());
+    std::optional<uint64_t> colorRange =
+        plane->GetPropertyEnumValue("COLOR_RANGE", GetColorRange(picture));
+    if (colorRange)
+      m_DRM->AddProperty(plane, "COLOR_RANGE", colorRange.value());
+  }
 }
 
-void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer,
-                                              const CRect& srcRect,
-                                              const CRect& destRect)
+CRect CVideoLayerBridgeDRMPRIME::GetPixelSource(const CVideoBufferDRMPRIME& buffer,
+                                                const CRect& srcRect)
 {
-  auto plane = m_DRM->GetVideoPlane();
-  if (!plane)
-    return;
-
-  if (!PrepareBuffer(buffer))
-    return;
-
   // A picture cut to its content or to the screen's shape shows only part of the buffer. Some
   // drivers refuse a source on odd pixels in a subsampled format, so a cut edge moves inwards to
   // an even one.
-  const int width = static_cast<int>(buffer->GetWidth());
-  const int height = static_cast<int>(buffer->GetHeight());
+  const int width = static_cast<int>(buffer.GetWidth());
+  const int height = static_cast<int>(buffer.GetHeight());
   const auto first = [](float edge) { return (std::max(0, MathUtils::round_int(edge)) + 1) & ~1; };
   const auto last = [](float edge, int limit)
   {
@@ -248,8 +248,26 @@ void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer,
     srcY2 = height;
   }
 
-  m_srcRect = CRect(srcX1, srcY1, srcX2, srcY2);
-  m_destRect = destRect;
+  return CRect(srcX1, srcY1, srcX2, srcY2);
+}
+
+void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer,
+                                              std::span<const PlaneRects> rects)
+{
+  if (!m_DRM->GetVideoPlane() || rects.empty())
+    return;
+
+  if (!PrepareBuffer(buffer))
+    return;
+
+  const size_t used = std::min(rects.size(), m_DRM->GetVideoPlane2() ? MAX_VIDEO_PLANES : size_t{1});
+  if (used != m_planeCount)
+    m_hasGeometry = false;
+  m_planeCount = used;
+
+  for (size_t i = 0; i < used; i++)
+    m_planeRects[i] = {GetPixelSource(*buffer, rects[i].source), rects[i].dest};
+
   AddPlaneProperties();
   AddGeometryProperties();
 }
@@ -268,23 +286,43 @@ void CVideoLayerBridgeDRMPRIME::UpdateVideoPlane()
 
 void CVideoLayerBridgeDRMPRIME::AddPlaneProperties()
 {
-  auto plane = m_DRM->GetVideoPlane();
-  if (!plane)
+  CDRMPlane* planes[] = {m_DRM->GetVideoPlane(), m_DRM->GetVideoPlane2()};
+  if (!planes[0])
     return;
 
   // send the colours with every frame, a refused commit drops it
   AddColorProperties(m_buffer->GetPicture());
 
-  m_DRM->AddProperty(plane, "FB_ID", m_fb_id);
-  m_DRM->AddProperty(plane, "CRTC_ID", m_DRM->GetCrtc()->GetCrtcId());
+  for (size_t i = 0; i < m_planeCount; i++)
+  {
+    if (!planes[i])
+      continue;
+
+    m_DRM->AddProperty(planes[i], "FB_ID", m_fb_id);
+    m_DRM->AddProperty(planes[i], "CRTC_ID", m_DRM->GetCrtc()->GetCrtcId());
+  }
+
+  // Detach a claimed second plane that this frame does not use, so a switch out
+  // of a split stereo mode does not leave the second eye on screen.
+  if (planes[1] && m_planeCount < 2)
+  {
+    m_DRM->AddProperty(planes[1], "FB_ID", 0);
+    m_DRM->AddProperty(planes[1], "CRTC_ID", 0);
+  }
 
   // A refused commit drops the position and size. Send them again only until the plane has taken
   // them once for this video, otherwise a refused size would block every repeated picture.
   if (!m_hasGeometry)
   {
-    m_hasGeometry =
-        plane->GetPropertyValue("SRC_W") == static_cast<uint64_t>(m_srcRect.Width()) << 16 &&
-        plane->GetPropertyValue("SRC_H") == static_cast<uint64_t>(m_srcRect.Height()) << 16;
+    m_hasGeometry = true;
+    for (size_t i = 0; i < m_planeCount; i++)
+    {
+      const CRect& source = m_planeRects[i].source;
+      if (planes[i] &&
+          (planes[i]->GetPropertyValue("SRC_W") != static_cast<uint64_t>(source.Width()) << 16 ||
+           planes[i]->GetPropertyValue("SRC_H") != static_cast<uint64_t>(source.Height()) << 16))
+        m_hasGeometry = false;
+    }
     if (!m_hasGeometry)
       AddGeometryProperties();
   }
@@ -292,21 +330,32 @@ void CVideoLayerBridgeDRMPRIME::AddPlaneProperties()
 
 void CVideoLayerBridgeDRMPRIME::AddGeometryProperties()
 {
-  auto plane = m_DRM->GetVideoPlane();
-  if (!plane)
-    return;
+  CDRMPlane* planes[] = {m_DRM->GetVideoPlane(), m_DRM->GetVideoPlane2()};
+  for (size_t i = 0; i < m_planeCount; i++)
+  {
+    auto* plane = planes[i];
+    if (!plane)
+      continue;
 
-  m_DRM->AddProperty(plane, "SRC_X", static_cast<uint64_t>(m_srcRect.x1) << 16);
-  m_DRM->AddProperty(plane, "SRC_Y", static_cast<uint64_t>(m_srcRect.y1) << 16);
-  m_DRM->AddProperty(plane, "SRC_W", static_cast<uint64_t>(m_srcRect.Width()) << 16);
-  m_DRM->AddProperty(plane, "SRC_H", static_cast<uint64_t>(m_srcRect.Height()) << 16);
-  const int32_t dstX1 = MathUtils::round_int(m_destRect.x1);
-  const int32_t dstY1 = MathUtils::round_int(m_destRect.y1);
-  const int32_t dstX2 = MathUtils::round_int(m_destRect.x2);
-  const int32_t dstY2 = MathUtils::round_int(m_destRect.y2);
+    const auto& [source, dest] = m_planeRects[i];
+    m_DRM->AddProperty(plane, "SRC_X", static_cast<uint64_t>(source.x1) << 16);
+    m_DRM->AddProperty(plane, "SRC_Y", static_cast<uint64_t>(source.y1) << 16);
+    m_DRM->AddProperty(plane, "SRC_W", static_cast<uint64_t>(source.Width()) << 16);
+    m_DRM->AddProperty(plane, "SRC_H", static_cast<uint64_t>(source.Height()) << 16);
+    // The CRTC rect addresses the composited output, which is not subsampled, so
+    // it needs no even alignment - and must not be forced to it. Frame packing
+    // starts the second eye at vdisplay + vblank, which is odd for 1080p24
+    // (1080 + 45 = 1125); rounding that down to 1124 shifts one eye up a line and
+    // takes its last line from the active space gap. Use the rounded edges so the
+    // position and the size stay consistent with each other.
+    const int32_t dstX1 = MathUtils::round_int(static_cast<double>(dest.x1));
+    const int32_t dstY1 = MathUtils::round_int(static_cast<double>(dest.y1));
+    const int32_t dstX2 = MathUtils::round_int(static_cast<double>(dest.x2));
+    const int32_t dstY2 = MathUtils::round_int(static_cast<double>(dest.y2));
 
-  m_DRM->AddProperty(plane, "CRTC_X", dstX1);
-  m_DRM->AddProperty(plane, "CRTC_Y", dstY1);
-  m_DRM->AddProperty(plane, "CRTC_W", static_cast<uint32_t>(std::max(0, dstX2 - dstX1)));
-  m_DRM->AddProperty(plane, "CRTC_H", static_cast<uint32_t>(std::max(0, dstY2 - dstY1)));
+    m_DRM->AddProperty(plane, "CRTC_X", dstX1);
+    m_DRM->AddProperty(plane, "CRTC_Y", dstY1);
+    m_DRM->AddProperty(plane, "CRTC_W", static_cast<uint32_t>(std::max(0, dstX2 - dstX1)));
+    m_DRM->AddProperty(plane, "CRTC_H", static_cast<uint32_t>(std::max(0, dstY2 - dstY1)));
+  }
 }

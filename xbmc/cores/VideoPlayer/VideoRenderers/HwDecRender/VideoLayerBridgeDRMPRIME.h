@@ -13,7 +13,9 @@
 #include "utils/Geometry.h"
 #include "windowing/gbm/VideoLayerBridge.h"
 
+#include <array>
 #include <memory>
+#include <span>
 
 #include <drm_mode.h>
 
@@ -34,15 +36,27 @@ struct VideoPicture;
 class CVideoLayerBridgeDRMPRIME : public KODI::WINDOWING::GBM::CVideoLayerBridge
 {
 public:
+  //! \brief One scanout rectangle pair: a crop of the buffer onto a screen area.
+  struct PlaneRects
+  {
+    CRect source;
+    CRect dest;
+  };
+
   CVideoLayerBridgeDRMPRIME(std::shared_ptr<KODI::WINDOWING::GBM::CDRMAtomic> drm);
   ~CVideoLayerBridgeDRMPRIME() override;
   void Disable() override;
 
   virtual void Configure(CVideoBufferDRMPRIME* buffer);
-  //! \brief Show \p srcRect of \p buffer, in the buffer's own pixels, at \p destRect on screen.
-  virtual void SetVideoPlane(CVideoBufferDRMPRIME* buffer,
-                             const CRect& srcRect,
-                             const CRect& destRect);
+
+  /*!
+   * \brief Scan the buffer out on the video plane(s).
+   *
+   * One entry presents the buffer on the single video plane. Two entries need
+   * a second video plane and present one stereoscopic eye on each; the second
+   * is ignored if no second plane was claimed.
+   */
+  virtual void SetVideoPlane(CVideoBufferDRMPRIME* buffer, std::span<const PlaneRects> rects);
   virtual void UpdateVideoPlane();
 
 protected:
@@ -58,14 +72,16 @@ private:
   bool PrepareBuffer(CVideoBufferDRMPRIME* buffer);
   //! \brief Convert the buffer's descriptor to a framebuffer; 0 on failure.
   uint32_t CreateFramebuffer(CVideoBufferDRMPRIME* buffer);
+  //! \brief The part of the buffer to show, in whole pixels
+  static CRect GetPixelSource(const CVideoBufferDRMPRIME& buffer, const CRect& srcRect);
 
+  static constexpr size_t MAX_VIDEO_PLANES = 2;
   static constexpr size_t MAX_FB_CACHE = 32;
 
   DRMPRIME::CDmaBufIdentityCache m_fbCache{MAX_FB_CACHE, "bridge-fb"};
-  //! The part of the buffer that is shown, in whole pixels
-  CRect m_srcRect;
-  CRect m_destRect;
-  //! The plane has taken a position and size for this video
+  std::array<PlaneRects, MAX_VIDEO_PLANES> m_planeRects;
+  size_t m_planeCount{0};
+  //! Every plane in use has taken a position and size for this video
   bool m_hasGeometry{false};
   CVideoBufferDRMPRIME* m_buffer = nullptr;
   CVideoBufferDRMPRIME* m_prev_buffer = nullptr;
