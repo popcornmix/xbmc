@@ -260,7 +260,8 @@ void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer,
   if (!PrepareBuffer(buffer))
     return;
 
-  const size_t used = std::min(rects.size(), m_DRM->GetVideoPlane2() ? MAX_VIDEO_PLANES : size_t{1});
+  const size_t used =
+      std::min(rects.size(), m_DRM->GetVideoPlane2() ? MAX_VIDEO_PLANES : size_t{1});
   if (used != m_planeCount)
     m_hasGeometry = false;
   m_planeCount = used;
