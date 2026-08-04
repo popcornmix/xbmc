@@ -10,6 +10,8 @@
 
 #include "utils/log.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 extern "C"
@@ -69,4 +71,16 @@ void CDropControl::Process(int64_t pts, bool drop)
       m_count = 0;
   }
   m_lastPTS = pts;
+}
+
+int CDropControl::CountMissed(int64_t pts) const
+{
+  if (m_state != VALID || m_lastPTS == AV_NOPTS_VALUE || pts == AV_NOPTS_VALUE ||
+      pts <= m_lastPTS + m_diffPTS * 1.5)
+    return 0;
+
+  // the gap can span any number of pictures, count them all rather than count the gap
+  const int missed = static_cast<int>(std::lround(static_cast<double>(pts - m_lastPTS) /
+                                                  static_cast<double>(m_diffPTS))) - 1;
+  return std::max(missed, 1);
 }

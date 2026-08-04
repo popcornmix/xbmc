@@ -504,6 +504,8 @@ void CDVDVideoCodecDRMPRIME::Reset()
   m_startedInput = false;
   m_iLastKeyframe = m_pCodecContext->has_b_frames;
   m_dropCtrl.Reset(false);
+  m_decoderPts = DVD_NOPTS_VALUE;
+  m_droppedFrames = 0;
 
   Drain();
   m_filters.clear();
@@ -673,6 +675,9 @@ bool CDVDVideoCodecDRMPRIME::SetPictureParams(VideoPicture* pVideoPicture)
                            ? DVD_NOPTS_VALUE
                            : static_cast<double>(pts) * DVD_TIME_BASE / AV_TIME_BASE;
   pVideoPicture->dts = DVD_NOPTS_VALUE;
+
+  if (pVideoPicture->pts != DVD_NOPTS_VALUE)
+    m_decoderPts = pVideoPicture->pts;
 
   if (pVideoPicture->videoBuffer)
   {
@@ -1152,7 +1157,17 @@ CDVDVideoCodec::VCReturn CDVDVideoCodecDRMPRIME::GetPicture(VideoPicture* pVideo
     m_iLastKeyframe = m_pCodecContext->has_b_frames + 2;
 
   int64_t framePTS = m_pFrame->best_effort_timestamp;
-  m_dropCtrl.Process(framePTS, m_pCodecContext->skip_frame > AVDISCARD_DEFAULT);
+
+  // The second view of a multiview access unit repeats the first one's pts and is not a
+  // picture of its own, so it takes no part in measuring or counting them.
+  if (m_dropCtrl.IsNewPicture(framePTS))
+  {
+    const bool dropping = m_pCodecContext->skip_frame > AVDISCARD_DEFAULT;
+    if (dropping)
+      m_droppedFrames += m_dropCtrl.CountMissed(framePTS);
+
+    m_dropCtrl.Process(framePTS, dropping);
+  }
 
   if ((m_pFrame->flags & AV_FRAME_FLAG_KEY) != 0 || m_pFrame->pict_type == AV_PICTURE_TYPE_NONE)
   {
@@ -1258,6 +1273,19 @@ CDVDVideoCodec::VCReturn CDVDVideoCodecDRMPRIME::GetPicture(VideoPicture* pVideo
     return VC_ERROR;
 
   return VC_PICTURE;
+}
+
+bool CDVDVideoCodecDRMPRIME::GetCodecStats(double& pts, int& droppedFrames, int& skippedPics)
+{
+  pts = m_decoderPts;
+
+  droppedFrames = m_droppedFrames ? m_droppedFrames : -1;
+  m_droppedFrames = 0;
+
+  // no post processing that can be skipped independently of the decode
+  skippedPics = -1;
+
+  return true;
 }
 
 void CDVDVideoCodecDRMPRIME::SetCodecControl(int flags)
