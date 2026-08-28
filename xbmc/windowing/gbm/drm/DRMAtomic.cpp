@@ -38,6 +38,9 @@ void CDRMAtomic::DrmAtomicCommit(
 
   m_commitFellBack = false;
   m_commitFailed = false;
+  // Whether this commit asks the kernel for an out-fence, and so whether
+  // m_outFenceFd will name this commit's flip once it returns.
+  bool outFence = false;
 
   if (m_old_crtc != nullptr)
   {
@@ -125,6 +128,7 @@ void CDRMAtomic::DrmAtomicCommit(
     {
       AddProperty(m_crtc, "OUT_FENCE_PTR", reinterpret_cast<uint64_t>(&m_outFenceFd));
       AddProperty(outputPlane, "IN_FENCE_FD", m_inFenceFd);
+      outFence = true;
     }
   }
   else if (m_gui_plane && m_video_plane && !guiVisible && !HasQuirk(QUIRK_NEEDSPRIMARY))
@@ -152,12 +156,16 @@ void CDRMAtomic::DrmAtomicCommit(
     CDRMAtomicRequest::LogAtomicDiff(m_req, oldRequest);
     m_req = oldRequest;
 
+    // The fall-back request is not this one, so what it asks for is not known.
+    outFence = false;
+
     // update the old atomic request with the new fb id to avoid tearing
     if (rendered)
       AddProperty(outputPlane, "FB_ID", fb_id);
   }
 
   ret = drmModeAtomicCommit(m_fd, m_req->Get(), flags, nullptr);
+  NoteCommit(ret < 0 || !outFence ? -1 : m_outFenceFd);
   if (ret < 0)
   {
     CLog::LogF(LOGERROR, "atomic commit failed: {}", strerror(errno));

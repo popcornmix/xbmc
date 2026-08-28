@@ -10,10 +10,12 @@
 
 #include "cores/VideoPlayer/Buffers/DmaBufIdentityCache.h"
 #include "cores/VideoPlayer/Interface/StreamInfo.h"
+#include "threads/SystemClock.h"
 #include "utils/Geometry.h"
 #include "windowing/gbm/VideoLayerBridge.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <span>
 
@@ -74,6 +76,12 @@ private:
   uint32_t CreateFramebuffer(CVideoBufferDRMPRIME* buffer);
   //! \brief The part of the buffer to show, in whole pixels
   static CRect GetPixelSource(const CVideoBufferDRMPRIME& buffer, const CRect& srcRect);
+  /*!
+   * \brief Count the release of the previously presented buffer as safe or not.
+   *
+   * Call immediately before letting go of m_prev_buffer.
+   */
+  void CheckScanoutRelease();
 
   static constexpr size_t MAX_VIDEO_PLANES = 2;
   static constexpr size_t MAX_FB_CACHE = 32;
@@ -87,4 +95,12 @@ private:
   CVideoBufferDRMPRIME* m_prev_buffer = nullptr;
   uint32_t m_fb_id{0};
   uint32_t m_prev_fb_id{0};
+
+  //! Commit that presents m_buffer, i.e. that takes m_prev_buffer off screen.
+  uint64_t m_commitSeq{0};
+  unsigned int m_releases{0};
+  unsigned int m_earlyReleases{0};
+  unsigned int m_indeterminateReleases{0};
+  unsigned int m_loggedEarlyReleases{0};
+  XbmcThreads::EndTime<> m_earlyReleaseLogTimer;
 };
