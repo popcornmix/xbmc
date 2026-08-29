@@ -1,4 +1,5 @@
-set(SOURCES TestCCBitstreamParser.cpp
+set(SOURCES TestBlurayOffsetMetadata.cpp
+            TestCCBitstreamParser.cpp
             TestDVDDemuxCC.cpp
             TestDVDDemuxClient.cpp
             TestDVDDemuxFFmpeg.cpp
