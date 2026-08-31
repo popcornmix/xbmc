@@ -56,7 +56,6 @@
 #include "utils/ArtUtils.h"
 #include "utils/ContentNames.h"
 #include "utils/DefaultArt.h"
-#include "utils/DiscsUtils.h"
 #include "utils/FileExtensionProvider.h"
 #include "utils/FileUtils.h"
 #include "utils/GroupUtils.h"
@@ -875,34 +874,6 @@ private:
   const int m_itemIndex{-1};
   const std::string m_player;
 };
-
-enum ChoosePlaylistAction
-{
-  CHOOSE_PLAYLIST_SAVE = 1,
-  CHOOSE_PLAYLIST_PLAY,
-};
-
-bool ChooseAndSaveDiscPlaylist(CFileItem& item, bool offerMenu)
-{
-  const std::string oldPath{item.GetDynPath()};
-  const int oldFileId{item.GetVideoInfoTag()->m_iFileId};
-  if (!VIDEO::UTILS::ChooseDiscPlaylist(item, offerMenu))
-    return false;
-
-  // The disc's menu is played, but is no playlist to save
-  if (item.GetDynPath() == oldPath || URIUtils::IsBlurayMenuPath(item.GetDynPath()))
-    return true;
-
-  if (!VIDEO::UTILS::SaveDiscPlaylist(item))
-  {
-    CLog::LogF(LOGERROR, "Failed to save playlist {} for {}", CURL::GetRedacted(item.GetDynPath()),
-               item.GetVideoInfoTag()->m_strTitle);
-    return false;
-  }
-
-  VIDEO::UTILS::NotifyItemPathChanged(item, oldPath, oldFileId);
-  return true;
-}
 } // namespace
 
 bool CGUIWindowVideoBase::OnSelect(int iItem)
@@ -1148,14 +1119,8 @@ void CGUIWindowVideoBase::GetContextButtons(int itemNumber, CContextButtons &but
       if (PLAYLIST::IsSmartPlayList(*item) || PLAYLIST::IsSmartPlayList(*m_vecItems))
         buttons.Add(CONTEXT_BUTTON_EDIT_SMART_PLAYLIST, 586);
 
-      // Either a resolved bluray:// playlist, or a disc (BDMV folder or ISO) for which a
-      // playlist has not been chosen yet
-      if (!item->IsFolder() && (URIUtils::IsBlurayPath(item->GetDynPath()) ||
-                                VIDEO::IsBDFile(*item) || ::UTILS::DISCS::IsBlurayDiscImage(*item)))
-      {
-        buttons.Add(CONTEXT_BUTTON_CHOOSE_PLAYLIST,
-                    VIDEO::UTILS::CanSaveDiscPlaylist(*item) ? 13484 : 13424);
-      }
+      // Choosing a playlist is CONTEXTMENU::CVideoChoosePlaylist, so that it is offered
+      // wherever the item appears rather than only in this window.
     }
   }
   CGUIMediaWindow::GetContextButtons(itemNumber, buttons);
@@ -1217,42 +1182,6 @@ bool CGUIWindowVideoBase::OnContextButton(int itemNumber, CONTEXT_BUTTON button)
     return OnPlayAndQueueMedia(item);
   case CONTEXT_BUTTON_PLAY_ONLY_THIS:
     return OnPlayMedia(itemNumber);
-  case CONTEXT_BUTTON_CHOOSE_PLAYLIST:
-  {
-    const CBackgroundInfoLoader::CItemHold itemHold{m_thumbLoader, item.get()};
-
-    // A chosen playlist is assigned to a library item either way, so ask whether to play it
-    if (VIDEO::UTILS::CanSaveDiscPlaylist(*item))
-    {
-      CContextButtons choices;
-      choices.Add(CHOOSE_PLAYLIST_SAVE, 13485); // and Save
-      choices.Add(CHOOSE_PLAYLIST_PLAY, 13486); // and Play
-      const int choice{CGUIDialogContextMenu::ShowAndGetChoice(choices)};
-      if (choice != CHOOSE_PLAYLIST_SAVE && choice != CHOOSE_PLAYLIST_PLAY)
-        return false;
-
-      const auto chosenItem{std::make_shared<CFileItem>(*item)};
-      if (!ChooseAndSaveDiscPlaylist(*chosenItem, choice == CHOOSE_PLAYLIST_PLAY &&
-                                                      VIDEO::UTILS::IsDiscMenuPlayable(*item, "")))
-        return false;
-
-      Refresh(true);
-
-      if (choice == CHOOSE_PLAYLIST_PLAY)
-      {
-        // The playlist or menu is already chosen, so don't ask again when playing it
-        chosenItem->SetProperty(ITEM::PROPERTY::PLAYLIST_CHOSEN, true);
-        // A resume request left on the item is for what it played before
-        chosenItem->SetStartOffset(0);
-        return OnPlayMedia(chosenItem, "");
-      }
-      return true;
-    }
-
-    item->SetProperty(ITEM::PROPERTY::FORCE_PLAYLIST_SELECTION, true);
-    item->SetStartOffset(0); // Nor is a resume request meant for what is chosen here
-    return OnPlayMedia(itemNumber);
-  }
   default:
     break;
   }

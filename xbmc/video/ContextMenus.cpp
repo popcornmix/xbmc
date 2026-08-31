@@ -12,7 +12,9 @@
 #include "FileItem.h"
 #include "GUIUserMessages.h"
 #include "ServiceBroker.h"
+#include "URL.h"
 #include "application/Application.h"
+#include "dialogs/GUIDialogContextMenu.h"
 #include "filesystem/LibraryPaths.h"
 #include "guilib/GUIComponent.h"
 #include "guilib/GUIWindowManager.h"
@@ -21,10 +23,12 @@
 #include "resources/ResourcesComponent.h"
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
+#include "utils/DiscsUtils.h"
 #include "utils/ItemProperties.h"
 #include "utils/PlayerUtils.h"
 #include "utils/StringUtils.h"
 #include "utils/URIUtils.h"
+#include "utils/log.h"
 #include "video/VideoDbPaths.h"
 #include "video/VideoDbUrl.h"
 #include "video/VideoFileItemClassify.h"
@@ -511,6 +515,91 @@ bool CVideoShowExtras::Execute(const std::shared_ptr<CFileItem>& item) const
   {
     windowMgr.ActivateWindow(target, {path, "return"});
   }
+  return true;
+}
+
+namespace
+{
+enum ChoosePlaylistAction
+{
+  CHOOSE_PLAYLIST_SAVE = 1,
+  CHOOSE_PLAYLIST_PLAY,
+};
+
+bool ChooseAndSaveDiscPlaylist(CFileItem& item, bool offerMenu)
+{
+  const std::string oldPath{item.GetDynPath()};
+  const int oldFileId{item.GetVideoInfoTag()->m_iFileId};
+  if (!VIDEO::UTILS::ChooseDiscPlaylist(item, offerMenu))
+    return false;
+
+  // The disc's menu is played, but is no playlist to save
+  if (item.GetDynPath() == oldPath || URIUtils::IsBlurayMenuPath(item.GetDynPath()))
+    return true;
+
+  if (!VIDEO::UTILS::SaveDiscPlaylist(item))
+  {
+    CLog::LogF(LOGERROR, "Failed to save playlist {} for {}", CURL::GetRedacted(item.GetDynPath()),
+               item.GetVideoInfoTag()->m_strTitle);
+    return false;
+  }
+
+  VIDEO::UTILS::NotifyItemPathChanged(item, oldPath, oldFileId);
+  return true;
+}
+} // namespace
+
+std::string CVideoChoosePlaylist::GetLabel(const CFileItem& item) const
+{
+  return CServiceBroker::GetResourcesComponent().GetLocalizeStrings().Get(
+      VIDEO::UTILS::CanSaveDiscPlaylist(item) ? 13484 : 13424);
+}
+
+bool CVideoChoosePlaylist::IsVisible(const CFileItem& item) const
+{
+  // Either a resolved bluray:// playlist, or a disc (BDMV folder or ISO) for which a playlist has
+  // not been chosen yet. One already on the disc's menu is not playing any playlist.
+  return !item.IsFolder() && !URIUtils::IsBlurayMenuPath(item.GetDynPath()) &&
+         (URIUtils::IsBlurayPath(item.GetDynPath()) || VIDEO::IsBDFile(item) ||
+          ::UTILS::DISCS::IsBlurayDiscImage(item));
+}
+
+bool CVideoChoosePlaylist::Execute(const std::shared_ptr<CFileItem>& item) const
+{
+  const auto chosenItem{std::make_shared<CFileItem>(*item)};
+
+  // A chosen playlist is assigned to a library item either way, so ask whether to play it
+  if (VIDEO::UTILS::CanSaveDiscPlaylist(*item))
+  {
+    CContextButtons choices;
+    choices.Add(CHOOSE_PLAYLIST_SAVE, 13485); // and Save
+    choices.Add(CHOOSE_PLAYLIST_PLAY, 13486); // and Play
+    const int choice{CGUIDialogContextMenu::ShowAndGetChoice(choices)};
+    if (choice != CHOOSE_PLAYLIST_SAVE && choice != CHOOSE_PLAYLIST_PLAY)
+      return false;
+
+    if (!ChooseAndSaveDiscPlaylist(*chosenItem, choice == CHOOSE_PLAYLIST_PLAY &&
+                                                    VIDEO::UTILS::IsDiscMenuPlayable(*item, "")))
+      return false;
+
+    // The listing of the active window
+    CGUIMessage msg{GUI_MSG_NOTIFY_ALL, 0, 0, GUI_MSG_UPDATE};
+    CServiceBroker::GetGUI()->GetWindowManager().SendMessage(msg);
+
+    if (choice == CHOOSE_PLAYLIST_SAVE)
+      return true;
+
+    // The playlist or menu is already chosen, so don't ask again when playing it
+    chosenItem->SetProperty(ITEM::PROPERTY::PLAYLIST_CHOSEN, true);
+  }
+  else
+  {
+    chosenItem->SetProperty(ITEM::PROPERTY::FORCE_PLAYLIST_SELECTION, true);
+  }
+
+  // A resume request left on the item is for what it played before
+  chosenItem->SetStartOffset(0);
+  VIDEO::UTILS::PlayItem(chosenItem, "", ContentUtils::PlayMode::PLAY_ONLY_THIS);
   return true;
 }
 
