@@ -445,6 +445,13 @@ void CStreamParser::ConvertBlurayPlaylistInformation(const BlurayPlaylistInforma
     if (b.playItems[i].inTime == b.playItems[i - 1].outTime)
       ++p.continuousJoins;
   }
+  p.dependentViewClips.reserve(b.extensionSubPlayItems.size());
+  for (const SubPlayItemInformation& subPlayItem : b.extensionSubPlayItems)
+  {
+    if (!subPlayItem.clips.empty())
+      p.dependentViewClips.emplace_back(subPlayItem.clips.front().clip);
+  }
+  p.baseViewIsRightEye = b.baseViewIsRightEye;
 
   const DefaultStreams defaults{GetDefaultStreams(b)};
   const AspectRatioMap aspectRatios{GetClipAspectRatios(b)};
