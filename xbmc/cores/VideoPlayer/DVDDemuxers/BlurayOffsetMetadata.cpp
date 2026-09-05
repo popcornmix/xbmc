@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <mutex>
 #include <ranges>
@@ -160,6 +161,50 @@ bool ParseOffsetMetadata(const uint8_t* data, size_t size, OffsetMetadata& metad
   }
 
   return false;
+}
+
+bool ParseOffsetMetadataAvcc(const uint8_t* data,
+                             size_t size,
+                             unsigned int nalLengthSize,
+                             OffsetMetadata& metadata)
+{
+  if (!data || nalLengthSize < 1 || nalLengthSize > 4)
+    return false;
+
+  size_t i{0};
+  while (i + nalLengthSize <= size)
+  {
+    size_t length{0};
+    for (unsigned int b = 0; b < nalLengthSize; ++b)
+      length = (length << 8) | data[i + b];
+    i += nalLengthSize;
+
+    if (length == 0 || length > size - i)
+      return false;
+
+    if ((data[i] & NAL_TYPE_MASK) == NAL_TYPE_SEI && length <= MAX_SEI_SIZE)
+    {
+      if (ParseSei(Unescape(data + i + 1, length - 1), metadata))
+        return true;
+    }
+
+    i += length;
+  }
+
+  return false;
+}
+
+std::optional<unsigned int> ParseOffsetSequenceTag(std::string_view value)
+{
+  unsigned int sequence{0};
+  const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), sequence);
+  if (error != std::errc() || end != value.data() + value.size())
+    return std::nullopt;
+
+  if (sequence < MAX_OFFSET_SEQUENCES || sequence == NO_OFFSET_SEQUENCE)
+    return sequence;
+
+  return std::nullopt;
 }
 
 void COffsetMetadataStore::Add(double startPts, double frameDuration, OffsetMetadata&& metadata)
