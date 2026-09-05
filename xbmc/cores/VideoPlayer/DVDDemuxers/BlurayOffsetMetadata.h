@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace KODI::VIDEO::BLURAY
@@ -54,6 +55,21 @@ struct OffsetMetadata
  * \return true when it does, which is once per GOP
  */
 bool ParseOffsetMetadata(const uint8_t* data, size_t size, OffsetMetadata& metadata);
+
+/*!
+ * \brief The same for an access unit whose NAL units are length-prefixed (ISO 14496-15
+ *        avcC), as a matroska or mp4 remux of an MVC disc carries them.
+ *
+ * \param nalLengthSize the size of the length field in bytes, from the avcC box
+ */
+bool ParseOffsetMetadataAvcc(const uint8_t* data,
+                             size_t size,
+                             unsigned int nalLengthSize,
+                             OffsetMetadata& metadata);
+
+//! \brief The offset sequence MakeMKV's "3d-plane" tag names for a subtitle stream: 0-31,
+//!        NO_OFFSET_SEQUENCE, or nothing when the value is neither.
+std::optional<unsigned int> ParseOffsetSequenceTag(std::string_view value);
 
 /*!
  * \brief The offset metadata of the GOPs around the current position.
