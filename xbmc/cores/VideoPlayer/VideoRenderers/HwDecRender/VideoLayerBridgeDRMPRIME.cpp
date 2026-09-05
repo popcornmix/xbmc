@@ -35,8 +35,10 @@ CVideoLayerBridgeDRMPRIME::CVideoLayerBridgeDRMPRIME(std::shared_ptr<CDRMAtomic>
 
 CVideoLayerBridgeDRMPRIME::~CVideoLayerBridgeDRMPRIME()
 {
-  Release(m_prev_buffer);
-  Release(m_buffer);
+  for (auto* buffer : m_prevBuffers)
+    Release(buffer);
+  for (auto* buffer : m_buffers)
+    Release(buffer);
 
   // the plane-off commit from Disable has run by now, so these are plain frees
   for (uint32_t fbId : m_fbCache.TakeAll())
@@ -60,35 +62,46 @@ void CVideoLayerBridgeDRMPRIME::Disable()
   }
 }
 
-void CVideoLayerBridgeDRMPRIME::Acquire(CVideoBufferDRMPRIME* buffer, uint32_t fbId)
+void CVideoLayerBridgeDRMPRIME::Present(const BufferSet& buffers, const FbIdSet& fbIds)
 {
-  // release the buffer that is no longer presented on screen
+  // Presenting the same buffers again - the framebuffer can still have changed under
+  // them, so take the ids, but nothing has left the screen.
+  if (buffers == m_buffers)
+  {
+    m_fbIds = fbIds;
+    return;
+  }
+
+  // release the buffers that are no longer presented on screen
   CheckScanoutRelease();
-  Release(m_prev_buffer);
+  for (auto* buffer : m_prevBuffers)
+    Release(buffer);
 
-  // release the buffer currently being presented next call
-  m_prev_buffer = m_buffer;
-  m_prev_fb_id = m_fb_id;
+  // release the buffers currently being presented next call
+  m_prevBuffers = m_buffers;
+  m_prevFbIds = m_fbIds;
 
-  // reference count the buffer that is going to be presented on screen
-  m_buffer = buffer;
-  m_fb_id = fbId;
-  m_buffer->Acquire();
+  // reference count the buffers that are going to be presented on screen
+  m_buffers = buffers;
+  m_fbIds = fbIds;
+  for (auto* buffer : m_buffers)
+    if (buffer)
+      buffer->Acquire();
 
-  // The plane properties for this buffer go into the pending atomic request, so
-  // the next commit is the one that will put it on screen.
+  // The plane properties for these buffers go into the pending atomic request, so
+  // the next commit is the one that will put them on screen.
   m_commitSeq = m_DRM->GetNextCommitSequence();
 }
 
 void CVideoLayerBridgeDRMPRIME::CheckScanoutRelease()
 {
-  if (!m_prev_buffer)
+  if (!m_prevBuffers[0])
     return;
 
   m_releases++;
 
-  // m_prev_buffer is only off screen once the commit that presented m_buffer in
-  // its place has flipped. Holding just the two references assumes that has
+  // m_prevBuffers are only off screen once the commit that presented m_buffers in
+  // their place has flipped. Holding just the two generations assumes that has
   // happened by the time the next buffer arrives, which is true of a one frame
   // deep present pipeline. Count where it has not: the buffer goes back to the
   // decoder pool while the plane is still scanning it out, and whatever the
@@ -129,13 +142,13 @@ void CVideoLayerBridgeDRMPRIME::Release(CVideoBufferDRMPRIME* buffer)
   buffer->Release();
 }
 
-bool CVideoLayerBridgeDRMPRIME::PrepareBuffer(CVideoBufferDRMPRIME* buffer)
+uint32_t CVideoLayerBridgeDRMPRIME::FramebufferFor(CVideoBufferDRMPRIME* buffer)
 {
   if (!buffer->AcquireDescriptor())
   {
     CLog::Log(LOGERROR, "CVideoLayerBridgeDRMPRIME::{} - failed to acquire descriptor",
               __FUNCTION__);
-    return false;
+    return 0;
   }
 
   const auto identity =
@@ -145,32 +158,19 @@ bool CVideoLayerBridgeDRMPRIME::PrepareBuffer(CVideoBufferDRMPRIME* buffer)
     buffer->ReleaseDescriptor();
     CLog::Log(LOGERROR, "CVideoLayerBridgeDRMPRIME::{} - failed to identify buffer memory",
               __FUNCTION__);
-    return false;
+    return 0;
   }
 
   uint32_t fbId = m_fbCache.Lookup(*identity);
   if (!fbId)
   {
     fbId = CreateFramebuffer(buffer);
-    if (!fbId)
-    {
-      buffer->ReleaseDescriptor();
-      return false;
-    }
-    m_fbCache.Insert(*identity, fbId);
+    if (fbId)
+      m_fbCache.Insert(*identity, fbId);
   }
   buffer->ReleaseDescriptor();
 
-  if (m_buffer != buffer)
-    Acquire(buffer, fbId);
-  else
-    m_fb_id = fbId;
-
-  // reap after the id shift so protection covers the new presented pair
-  for (uint32_t doomed : m_fbCache.Reap({m_fb_id, m_prev_fb_id}))
-    drmModeRmFB(m_DRM->GetFileDescriptor(), doomed);
-
-  return true;
+  return fbId;
 }
 
 uint32_t CVideoLayerBridgeDRMPRIME::CreateFramebuffer(CVideoBufferDRMPRIME* buffer)
@@ -247,14 +247,22 @@ uint32_t CVideoLayerBridgeDRMPRIME::CreateFramebuffer(CVideoBufferDRMPRIME* buff
   return fbId;
 }
 
+void CVideoLayerBridgeDRMPRIME::ReapFramebuffers()
+{
+  const std::array<uint32_t, MAX_VIDEO_PLANES * 2> presented{
+      m_fbIds[0], m_fbIds[1], m_prevFbIds[0], m_prevFbIds[1]};
+
+  for (uint32_t doomed : m_fbCache.Reap(presented))
+    drmModeRmFB(m_DRM->GetFileDescriptor(), doomed);
+}
+
 void CVideoLayerBridgeDRMPRIME::Configure(CVideoBufferDRMPRIME* buffer)
 {
   m_hasGeometry = false;
 
   // a new renderer generation brings a new buffer pool; old entries can never match again
   m_fbCache.InvalidateAll();
-  for (uint32_t doomed : m_fbCache.Reap({m_fb_id, m_prev_fb_id}))
-    drmModeRmFB(m_DRM->GetFileDescriptor(), doomed);
+  ReapFramebuffers();
 }
 
 void CVideoLayerBridgeDRMPRIME::AddColorProperties(const VideoPicture& picture)
@@ -304,23 +312,35 @@ CRect CVideoLayerBridgeDRMPRIME::GetPixelSource(const CVideoBufferDRMPRIME& buff
   return CRect(srcX1, srcY1, srcX2, srcY2);
 }
 
-void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer,
-                                              std::span<const PlaneRects> rects)
+void CVideoLayerBridgeDRMPRIME::SetVideoPlane(std::span<const PlaneLayer> layers)
 {
-  if (!m_DRM->GetVideoPlane() || rects.empty())
-    return;
-
-  if (!PrepareBuffer(buffer))
+  if (!m_DRM->GetVideoPlane() || layers.empty())
     return;
 
   const size_t used =
-      std::min(rects.size(), m_DRM->GetVideoPlane2() ? MAX_VIDEO_PLANES : size_t{1});
+      std::min(layers.size(), m_DRM->GetVideoPlane2() ? MAX_VIDEO_PLANES : size_t{1});
+
+  BufferSet buffers{};
+  FbIdSet fbIds{};
+  for (size_t i = 0; i < used; i++)
+  {
+    fbIds[i] = FramebufferFor(layers[i].buffer);
+    if (!fbIds[i])
+      return;
+    buffers[i] = layers[i].buffer;
+  }
+
+  Present(buffers, fbIds);
+
+  // reap after the id shift so protection covers the newly presented buffers
+  ReapFramebuffers();
+
   if (used != m_planeCount)
     m_hasGeometry = false;
   m_planeCount = used;
 
   for (size_t i = 0; i < used; i++)
-    m_planeRects[i] = {GetPixelSource(*buffer, rects[i].source), rects[i].dest};
+    m_planeRects[i] = {GetPixelSource(*layers[i].buffer, layers[i].source), layers[i].dest};
 
   AddPlaneProperties();
   AddGeometryProperties();
@@ -328,13 +348,16 @@ void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer,
 
 void CVideoLayerBridgeDRMPRIME::UpdateVideoPlane()
 {
-  if (!m_buffer || !m_fb_id)
+  if (!m_buffers[0] || !m_fbIds[0])
     return;
 
-  // release the buffer that is no longer presented on screen
+  // release the buffers that are no longer presented on screen
   CheckScanoutRelease();
-  Release(m_prev_buffer);
-  m_prev_buffer = nullptr;
+  for (auto*& buffer : m_prevBuffers)
+  {
+    Release(buffer);
+    buffer = nullptr;
+  }
 
   AddPlaneProperties();
 }
@@ -346,14 +369,14 @@ void CVideoLayerBridgeDRMPRIME::AddPlaneProperties()
     return;
 
   // send the colours with every frame, a refused commit drops it
-  AddColorProperties(m_buffer->GetPicture());
+  AddColorProperties(m_buffers[0]->GetPicture());
 
   for (size_t i = 0; i < m_planeCount; i++)
   {
     if (!planes[i])
       continue;
 
-    m_DRM->AddProperty(planes[i], "FB_ID", m_fb_id);
+    m_DRM->AddProperty(planes[i], "FB_ID", m_fbIds[i]);
     m_DRM->AddProperty(planes[i], "CRTC_ID", m_DRM->GetCrtc()->GetCrtcId());
   }
 
