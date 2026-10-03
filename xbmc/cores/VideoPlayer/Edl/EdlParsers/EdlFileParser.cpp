@@ -25,6 +25,9 @@ using namespace XFILE;
 
 std::string CEdlFileParser::GetEdlFilePath(const CFileItem& item) const
 {
+  if (item.HasProperty("edlpath"))
+    return item.GetProperty("edlpath").asString();
+
   const std::string& path{item.GetDynPath()};
   const bool isBluray{URIUtils::IsBlurayPath(path)};
   const CVideoInfoTag* tag{item.HasVideoInfoTag() ? item.GetVideoInfoTag() : nullptr};
