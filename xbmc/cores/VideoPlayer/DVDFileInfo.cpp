@@ -406,6 +406,8 @@ std::unique_ptr<CTexture> CDVDFileInfo::ExtractThumbToTexture(const CFileItem& f
   const std::string redactPath = CURL::GetRedacted(fileItem.GetPath());
   auto start = std::chrono::steady_clock::now();
 
+  const CMetadataFrameDecodeLock lock;
+
   std::optional<VideoDecodeSession> session =
       OpenVideoDecodeSession(fileItem, CODEC_FORCE_SOFTWARE, redactPath);
   if (!session)
@@ -576,6 +578,8 @@ static bool GetDetailsFromKeyframe(CDVDStreamInfo& hint,
                                      AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUV422P10,
                                      AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV444P10};
   processInfo->SetPixFormats(pixFmts);
+
+  const CMetadataFrameDecodeLock lock;
 
   const auto openCodec = [&](int codecOptions)
   {
