@@ -306,6 +306,9 @@ int CDVDVideoCodecDRMPRIME::GetBuffer(struct AVCodecContext* avctx, AVFrame* fra
 
 bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& options)
 {
+  m_useHwFormat = CServiceBroker::GetSettingsComponent()->GetSettings()->GetBool(
+      SETTING_VIDEOPLAYER_USEPRIMEDECODERFORHW);
+
   const AVCodec* pCodec = FindDecoder(hints);
   if (!pCodec)
   {
@@ -1220,7 +1223,7 @@ CDVDVideoCodec::VCReturn CDVDVideoCodecDRMPRIME::GetPicture(VideoPicture* pVideo
 
   std::string filterChain = GetFilterChain(interlaced);
 
-  const bool isHw = IsSupportedHwFormat(pix_fmt);
+  const bool isHw = m_useHwFormat && pix_fmt == AV_PIX_FMT_DRM_PRIME;
   // we need to scale if the buffer isn't in DRM_PRIME format
   const bool needsScale = !isHw && !IsSupportedSwFormat(pix_fmt);
   // we need to copy if the buffer wasn't allocated by us

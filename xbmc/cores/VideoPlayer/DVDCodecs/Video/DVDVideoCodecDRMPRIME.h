@@ -63,6 +63,7 @@ protected:
   CDVDStreamInfo m_hints;
   double m_DAR = 1.0;
   bool m_checkedDeinterlace = false;
+  bool m_useHwFormat = false; //!< videoplayer.useprimedecoderforhw as it was at Open()
   AVCodecContext* m_pCodecContext = nullptr;
   AVFrame* m_pFrame = nullptr;
   AVPixelFormat m_reportedPixelFormat = AV_PIX_FMT_NONE;
