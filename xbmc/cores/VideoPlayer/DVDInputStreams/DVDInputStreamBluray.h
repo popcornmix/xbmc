@@ -176,6 +176,10 @@ protected:
   uint32_t m_angle = 0;
   bool m_menu = false;
   bool m_isInMainMenu = false;
+  //! The playlist has a pop-up menu
+  bool m_popupMenu = false;
+  //! The playlist has shown an HDMV menu other than its pop-up, so is a menu in any title
+  bool m_menuPlaylist = false;
   bool m_hasOverlay = false;
   bool m_navmode = false;
   int m_dispTimeBeforeRead = 0;
