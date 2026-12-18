@@ -139,6 +139,8 @@ CStereoscopicsManager::CStereoscopicsManager()
 {
   m_stereoModeSetByUser = RenderStereoMode::UNDEFINED;
   m_lastStereoModeSetByUser = RenderStereoMode::UNDEFINED;
+  m_streamChangeCallback = {
+      [](void* manager) { static_cast<CStereoscopicsManager*>(manager)->OnStreamChange(); }, this};
 
   //! @todo Move this to Initialize() to avoid potential problems in ctor
   m_settings->GetSettingsManager()->RegisterCallback(
@@ -668,6 +670,20 @@ bool CStereoscopicsManager::IsVideoStereoscopic() const
 
 void CStereoscopicsManager::OnStreamChange()
 {
+  // The question is a modal dialog. Asked from the player's event thread, a stop while it
+  // is open waits for that thread from inside the dialog, and neither can finish.
+  if (m_settings->GetInt(CSettings::SETTING_VIDEOPLAYER_STEREOSCOPICPLAYBACKMODE) ==
+          STEREOSCOPIC_PLAYBACK_MODE_ASK &&
+      !CServiceBroker::GetAppMessenger()->IsProcessThread())
+  {
+    CServiceBroker::GetAppMessenger()->PostMsg(TMSG_CALLBACK, -1, -1, &m_streamChangeCallback);
+    return;
+  }
+
+  // the open question's answer applies to this stream too
+  if (m_asking)
+    return;
+
   UpdateStereoModeForStream();
 
   // The display mode a stereoscopic source needs follows from the stereo mode, so the
@@ -778,7 +794,13 @@ void CStereoscopicsManager::UpdateStereoModeForStream()
           pDlgSelect->Add(CServiceBroker::GetResourcesComponent().GetLocalizeStrings().Get(
               36531)); // other / select
 
+      m_asking = true;
       pDlgSelect->Open();
+      m_asking = false;
+
+      const auto appPlayer = CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>();
+      if (!appPlayer->IsPlaying())
+        return;
 
       if (pDlgSelect->IsConfirmed())
       {
@@ -809,6 +831,13 @@ void CStereoscopicsManager::UpdateStereoModeForStream()
 
 void CStereoscopicsManager::OnPlaybackStopped(void)
 {
+  if (m_asking)
+  {
+    if (auto* dialog = CServiceBroker::GetGUI()->GetWindowManager().GetWindow<CGUIDialogSelect>(
+            WINDOW_DIALOG_SELECT))
+      dialog->Close();
+  }
+
   RenderStereoMode mode = GetStereoMode();
 
   if (m_settings->GetBool(CSettings::SETTING_VIDEOPLAYER_QUITSTEREOMODEONSTOP) &&

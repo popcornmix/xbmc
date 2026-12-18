@@ -14,6 +14,7 @@
  */
 
 #include "guilib/IMsgTargetCallback.h"
+#include "messaging/ApplicationMessenger.h"
 #include "rendering/RenderSystemTypes.h"
 #include "settings/lib/ISettingCallback.h"
 #include "windowing/Resolution.h"
@@ -112,6 +113,10 @@ private:
   /*! Whether the stereo mode of the stream being played has been settled - see
       IsStereoModeSettled(). Set from the player's event thread, read on the render thread. */
   std::atomic<bool> m_stereoModeSettled{false};
+
+  KODI::MESSAGING::ThreadMessageCallback m_streamChangeCallback;
+  //! Set on the app thread while the playback mode question is open.
+  bool m_asking = false;
 
   void ApplyStereoMode(const RenderStereoMode mode, bool notify = true);
   void OnPlaybackStopped(void);
