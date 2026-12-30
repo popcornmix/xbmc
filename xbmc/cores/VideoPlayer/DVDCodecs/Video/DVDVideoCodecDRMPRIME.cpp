@@ -23,6 +23,8 @@
 #include "utils/SystemInfo.h"
 #include "utils/log.h"
 
+#include <algorithm>
+
 #if defined(HAVE_GBM)
 #include "windowing/gbm/WinSystemGbm.h"
 #endif
@@ -460,6 +462,12 @@ bool CDVDVideoCodecDRMPRIME::AddData(const DemuxPacket& packet)
       return false;
   }
 
+  m_iLastKeyframe++;
+  if (m_iLastKeyframe > 300)
+    m_iLastKeyframe = 300;
+
+  m_startedInput = true;
+
   return true;
 }
 
@@ -467,6 +475,11 @@ void CDVDVideoCodecDRMPRIME::Reset()
 {
   if (!m_pCodecContext)
     return;
+
+  m_started = false;
+  m_startedInput = false;
+  m_iLastKeyframe = m_pCodecContext->has_b_frames;
+  m_dropCtrl.Reset(false);
 
   Drain();
 
@@ -632,6 +645,9 @@ void CDVDVideoCodecDRMPRIME::SetPictureParams(VideoPicture* pVideoPicture)
 
 CDVDVideoCodec::VCReturn CDVDVideoCodecDRMPRIME::GetPicture(VideoPicture* pVideoPicture)
 {
+  if (!m_startedInput)
+    return VC_BUFFER;
+
   if (m_codecControlFlags & DVD_CODEC_CTRL_DRAIN)
     Drain();
 
@@ -666,6 +682,42 @@ CDVDVideoCodec::VCReturn CDVDVideoCodecDRMPRIME::GetPicture(VideoPicture* pVideo
   m_processInfo.GetVideoDimensions(piWidth, piHeight);
   if (m_pFrame->width != piWidth || m_pFrame->height != piHeight)
     m_processInfo.SetVideoDimensions(m_pFrame->width, m_pFrame->height);
+
+  if (m_pCodecContext->has_b_frames + 2 > m_iLastKeyframe)
+    m_iLastKeyframe = m_pCodecContext->has_b_frames + 2;
+
+  m_dropCtrl.Process(m_pFrame->best_effort_timestamp,
+                     m_pCodecContext->skip_frame > AVDISCARD_DEFAULT);
+
+  // v4l2m2m decoders report neither key frames nor picture types
+  if ((m_pFrame->flags & AV_FRAME_FLAG_KEY) != 0 || m_pFrame->pict_type == AV_PICTURE_TYPE_NONE)
+  {
+    m_started = true;
+    m_iLastKeyframe = m_pCodecContext->has_b_frames + 2;
+  }
+  // these decoders only output pictures with valid references, which may never include a keyframe
+  else if (!m_started && (m_pCodecContext->codec_id == AV_CODEC_ID_H264 ||
+                          m_pCodecContext->codec_id == AV_CODEC_ID_AV1))
+  {
+    m_started = true;
+    m_iLastKeyframe = m_pCodecContext->has_b_frames + 2;
+  }
+
+  if (!m_started)
+  {
+    int frames = 300;
+    if (m_dropCtrl.m_state == CDropControl::VALID)
+      frames = std::min(frames, static_cast<int>(6000000 / m_dropCtrl.m_diffPTS));
+    if (m_iLastKeyframe >= frames && m_pFrame->pict_type == AV_PICTURE_TYPE_I)
+    {
+      m_started = true;
+    }
+    else
+    {
+      av_frame_unref(m_pFrame);
+      return VC_BUFFER;
+    }
+  }
 
   SetPictureParams(pVideoPicture);
 
