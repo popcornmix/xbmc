@@ -250,7 +250,7 @@ void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer,
 
   m_srcRect = CRect(srcX1, srcY1, srcX2, srcY2);
   m_destRect = destRect;
-  UpdateVideoPlane();
+  AddPlaneProperties();
   AddGeometryProperties();
 }
 
@@ -263,6 +263,11 @@ void CVideoLayerBridgeDRMPRIME::UpdateVideoPlane()
   Release(m_prev_buffer);
   m_prev_buffer = nullptr;
 
+  AddPlaneProperties();
+}
+
+void CVideoLayerBridgeDRMPRIME::AddPlaneProperties()
+{
   auto plane = m_DRM->GetVideoPlane();
   if (!plane)
     return;

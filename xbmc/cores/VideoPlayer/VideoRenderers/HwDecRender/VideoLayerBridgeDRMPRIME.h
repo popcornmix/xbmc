@@ -52,6 +52,7 @@ private:
   //! \brief Queue the colour encoding and range of the video plane
   void AddColorProperties(const VideoPicture& picture);
   void AddGeometryProperties();
+  void AddPlaneProperties();
   void Acquire(CVideoBufferDRMPRIME* buffer, uint32_t fbId);
   void Release(CVideoBufferDRMPRIME* buffer);
   bool PrepareBuffer(CVideoBufferDRMPRIME* buffer);
