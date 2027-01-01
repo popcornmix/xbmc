@@ -120,4 +120,34 @@ private:
   std::deque<SEntry> m_entries;
 };
 
+/*!
+ * \brief The offset sequence the subtitle stream follows, for each part of the player's time.
+ *
+ * The playlist names it for each play item, and a play item is read seconds before it is
+ * shown. Until then the pictures on screen follow the sequence of the one before. -1 is none.
+ */
+class COffsetSequenceHistory
+{
+public:
+  //! \brief Every picture follows \p sequence.
+  void Reset(int sequence);
+
+  //! \brief The pictures from \p pts on follow \p sequence.
+  void Change(double pts, int sequence);
+
+  int At(double pts) const;
+  int Latest() const { return m_changes.back().sequence; }
+
+private:
+  static constexpr size_t MAX_CHANGES{16};
+
+  struct SChange
+  {
+    double pts;
+    int sequence;
+  };
+
+  std::deque<SChange> m_changes{{0.0, -1}};
+};
+
 } // namespace KODI::VIDEO::BLURAY

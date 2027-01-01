@@ -270,6 +270,9 @@ public:
    */
   int GetSubtitleOffsetSequence(unsigned int pid) const;
 
+  //! \brief The play item being read, which GetSubtitleOffsetSequence() answers for.
+  uint32_t GetPlayItem() const { return m_playItem; }
+
   /*!
    * \brief Open a clip that libbluray is not itself playing.
    *

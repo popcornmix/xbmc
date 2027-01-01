@@ -282,3 +282,23 @@ TEST(TestBlurayOffsetMetadata, StoreKeysABlockByTheCorrectionOfItsOwnClip)
   EXPECT_EQ(store.GetOffset(52000.0, 0), 7);
   EXPECT_EQ(store.GetOffset(5000.0, 0), 0);
 }
+
+TEST(TestBlurayOffsetMetadata, AShownPictureFollowsTheSequenceOfItsOwnPlayItem)
+{
+  COffsetSequenceHistory history;
+  EXPECT_EQ(history.At(1000.0), -1);
+
+  history.Reset(1);
+  history.Change(50000.0, 0);
+  EXPECT_EQ(history.At(49000.0), 1);
+  EXPECT_EQ(history.At(50000.0), 0);
+  EXPECT_EQ(history.Latest(), 0);
+
+  // Read again from an earlier time, a change replaces the later one
+  history.Change(40000.0, 2);
+  EXPECT_EQ(history.At(39000.0), 1);
+  EXPECT_EQ(history.At(60000.0), 2);
+
+  history.Reset(history.Latest());
+  EXPECT_EQ(history.At(1000.0), 2);
+}
