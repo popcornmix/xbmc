@@ -1004,8 +1004,8 @@ bool CVideoPlayer::OpenInputStream()
     if (const auto bluray = std::dynamic_pointer_cast<CDVDInputStreamBluray>(m_pInputStream))
       m_offsetMetadata = bluray->GetOffsetMetadata();
 #endif
+    m_subtitleOffsetSequence.Reset(-1);
   }
-  m_subtitleOffsetSequence = -1;
 
   m_clock.Reset();
   m_dvd.Clear();
@@ -1086,7 +1086,7 @@ void CVideoPlayer::CloseDemuxer()
   {
     std::unique_lock lock(m_offsetMetadataSection);
     m_offsetMetadata.reset();
-    m_subtitleOffsetSequence = -1;
+    m_subtitleOffsetSequence.Reset(-1);
   }
 
   m_pDemuxer.reset();
@@ -2115,6 +2115,8 @@ void CVideoPlayer::ProcessVideoData(CDemuxStream* pStream, DemuxPacket* pPacket)
     if (m_offsetMetadata)
       m_offsetMetadata->ApplyCorrection(m_offset_pts);
   }
+
+  FollowSubtitleOffsetPlayItem(*pPacket);
 
   if (checkcont && (m_CurrentVideo.avsync == CCurrentStream::AV_SYNC_CHECK))
     m_CurrentVideo.avsync = CCurrentStream::AV_SYNC_NONE;
@@ -4853,7 +4855,26 @@ bool CVideoPlayer::IsBlurayInput() const
 #endif
 }
 
-void CVideoPlayer::UpdateSubtitleOffsetSequence(const CDemuxStream* stream)
+void CVideoPlayer::FollowSubtitleOffsetPlayItem(const DemuxPacket& packet)
+{
+#if defined(HAVE_LIBBLURAY)
+  if (m_CurrentSubtitle.id < 0 || !m_pDemuxer || packet.dts == DVD_NOPTS_VALUE)
+    return;
+
+  const auto bluray = std::dynamic_pointer_cast<CDVDInputStreamBluray>(m_pInputStream);
+  if (!bluray || bluray->GetPlayItem() == m_subtitleOffsetPlayItem)
+    return;
+
+  // The lookup goes by the id alone, which a stream of an external subtitle can share.
+  const CDemuxStream* stream =
+      m_pDemuxer->GetStream(m_CurrentSubtitle.demuxerId, m_CurrentSubtitle.id);
+  if (stream && stream->demuxerId == m_CurrentSubtitle.demuxerId)
+    UpdateSubtitleOffsetSequence(stream, packet.dts);
+#endif
+}
+
+void CVideoPlayer::UpdateSubtitleOffsetSequence(const CDemuxStream* stream,
+                                                std::optional<double> from)
 {
   int sequence{-1};
   bool isBluray{false};
@@ -4861,6 +4882,8 @@ void CVideoPlayer::UpdateSubtitleOffsetSequence(const CDemuxStream* stream)
 #if defined(HAVE_LIBBLURAY)
   const auto bluray = std::dynamic_pointer_cast<CDVDInputStreamBluray>(m_pInputStream);
   isBluray = bluray != nullptr;
+  if (bluray)
+    m_subtitleOffsetPlayItem = bluray->GetPlayItem();
   if (bluray && stream && stream->dvdNavId > 0)
     sequence = bluray->GetSubtitleOffsetSequence(static_cast<unsigned int>(stream->dvdNavId));
 #endif
@@ -4894,19 +4917,23 @@ void CVideoPlayer::UpdateSubtitleOffsetSequence(const CDemuxStream* stream)
     }
   }
 
-  if (sequence != m_subtitleOffsetSequence.exchange(sequence) && sequence >= 0)
+  std::unique_lock lock(m_offsetMetadataSection);
+  const bool changed{sequence != m_subtitleOffsetSequence.Latest()};
+  if (!from)
+    m_subtitleOffsetSequence.Reset(sequence);
+  else if (changed)
+    m_subtitleOffsetSequence.Change(*from, sequence);
+
+  if (changed && sequence >= 0)
     CLog::Log(LOGDEBUG, "CVideoPlayer::{} - subtitles follow plane offset sequence {}",
               __FUNCTION__, sequence);
 }
 
 std::optional<int> CVideoPlayer::GetSubtitlePlaneOffset(double pts)
 {
-  const int sequence{m_subtitleOffsetSequence};
-  if (sequence < 0)
-    return std::nullopt;
-
   std::unique_lock lock(m_offsetMetadataSection);
-  if (!m_offsetMetadata)
+  const int sequence{m_subtitleOffsetSequence.At(pts)};
+  if (sequence < 0 || !m_offsetMetadata)
     return std::nullopt;
 
   return m_offsetMetadata->GetOffset(pts, static_cast<unsigned int>(sequence));
@@ -5044,6 +5071,11 @@ void CVideoPlayer::FlushBuffers(double pts, bool accurate, bool sync)
 {
   m_syncStartPtsWait.reset();
   CLog::Log(LOGDEBUG, "CVideoPlayer::FlushBuffers - flushing buffers");
+
+  {
+    std::unique_lock lock(m_offsetMetadataSection);
+    m_subtitleOffsetSequence.Reset(m_subtitleOffsetSequence.Latest());
+  }
 
   double startpts;
   if (accurate)

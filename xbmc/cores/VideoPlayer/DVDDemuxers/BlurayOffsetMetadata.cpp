@@ -269,4 +269,30 @@ void COffsetMetadataStore::Flush()
   m_entries.clear();
 }
 
+void COffsetSequenceHistory::Reset(int sequence)
+{
+  m_changes.assign(1, {0.0, sequence});
+}
+
+void COffsetSequenceHistory::Change(double pts, int sequence)
+{
+  while (m_changes.size() > 1 && m_changes.back().pts >= pts)
+    m_changes.pop_back();
+
+  m_changes.push_back({pts, sequence});
+  if (m_changes.size() > MAX_CHANGES)
+    m_changes.pop_front();
+}
+
+int COffsetSequenceHistory::At(double pts) const
+{
+  for (const SChange& change : m_changes | std::views::reverse)
+  {
+    if (pts >= change.pts)
+      return change.sequence;
+  }
+
+  return m_changes.front().sequence;
+}
+
 } // namespace KODI::VIDEO::BLURAY

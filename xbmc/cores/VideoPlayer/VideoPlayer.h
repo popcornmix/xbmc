@@ -422,8 +422,15 @@ public:
 
   void SetUpdateStreamDetails();
 
-  //! \brief Note which offset sequence the subtitle stream just opened follows, if any.
-  void UpdateSubtitleOffsetSequence(const CDemuxStream* stream);
+  /*!
+   * \brief Note which offset sequence a subtitle stream follows, if any.
+   * \param from the player's time it follows it from, or nothing for every picture
+   */
+  void UpdateSubtitleOffsetSequence(const CDemuxStream* stream,
+                                    std::optional<double> from = std::nullopt);
+
+  //! \brief Ask for the sequence again when a video packet is the first of another play item.
+  void FollowSubtitleOffsetPlayItem(const DemuxPacket& packet);
 
 protected:
   bool IsBlurayInput() const;
@@ -720,8 +727,12 @@ protected:
   double m_messageQueueTimeSize{0.0};
 
   /*! Blu-ray 3D: the offset sequence the subtitle stream being shown follows, which is
-      what places its plane in depth, or -1 when the title gives it none. */
-  std::atomic<int> m_subtitleOffsetSequence{-1};
+      what places its plane in depth, or -1 when the title gives it none. Guarded by
+      m_offsetMetadataSection. */
+  KODI::VIDEO::BLURAY::COffsetSequenceHistory m_subtitleOffsetSequence;
+
+  //! Blu-ray 3D: the play item that named the latest sequence.
+  uint32_t m_subtitleOffsetPlayItem{0};
 
   /*! Blu-ray 3D: the plane offsets of the title being played, filled in by the demuxer as
       the dependent view is read. Asked for by the render thread, so guarded. */
